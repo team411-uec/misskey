@@ -79,6 +79,12 @@ async function toggleReaction() {
 
 	// 複数リアクションできるので、自分がすでにしているリアクションなら取り消し、そうでなければ追加する
 	if (props.myReactions.includes(props.reaction)) {
+		const confirm = await os.confirm({
+			type: 'warning',
+			text: i18n.ts.cancelReactionConfirm,
+		});
+		if (confirm.canceled) return;
+
 		if (mock) {
 			emit('reactionToggled', props.reaction, (props.count - 1));
 			return;

@@ -4725,6 +4725,10 @@ export interface Locale extends ILocale {
      */
     "rolesThatCanBeUsedThisEmojiAsReactionPublicRoleWarn": string;
     /**
+     * リアクションを取り消しますか？
+     */
+    "cancelReactionConfirm": string;
+    /**
      * あとで
      */
     "later": string;
