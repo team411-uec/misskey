@@ -322,11 +322,11 @@ export function useNote(
 		const oldReactions = [...$appearNote.myReactions];
 		if (oldReactions.length === 0) return;
 		if (props.mock) return;
-		misskeyApi('notes/reactions/delete', { noteId: appearNote.id }).then(() => {
-			for (const oldReaction of oldReactions) {
+		for (const oldReaction of oldReactions) {
+			misskeyApi('notes/reactions/delete', { noteId: appearNote.id, reaction: oldReaction }).then(() => {
 				noteEvents.emit(`unreacted:${appearNote.id}`, { userId: $i!.id, reaction: oldReaction });
-			}
-		});
+			});
+		}
 	}
 
 	function toggleReact(customMockCallback?: (reaction: string) => void) {
