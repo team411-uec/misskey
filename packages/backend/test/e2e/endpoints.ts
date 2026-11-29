@@ -286,7 +286,7 @@ describe('Endpoints', () => {
 			assert.strictEqual(res.status, 204);
 		});
 
-		test('二重にリアクションすると上書きされる', async () => {
+		test('別のリアクションを複数付けられる', async () => {
 			const bobPost = await post(bob, { text: 'hi' });
 
 			await api('notes/reactions/create', {
@@ -306,7 +306,104 @@ describe('Endpoints', () => {
 			}, alice);
 
 			assert.strictEqual(resNote.status, 200);
+			assert.deepStrictEqual(resNote.body.reactions, { '🥰': 1, '🚀': 1 });
+			assert.deepStrictEqual(resNote.body.myReactions, ['🚀', '🥰']);
+			assert.strictEqual(resNote.body.myReaction, '🚀');
+		});
+
+		test('同じリアクションは二重に付けられない', async () => {
+			const bobPost = await post(bob, { text: 'hi' });
+
+			await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🚀',
+			}, alice);
+
+			const res = await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🚀',
+			}, alice);
+
+			assert.strictEqual(res.status, 400);
+			assert.ok(res.body);
+			assert.strictEqual(castAsError(res.body).error.code, 'ALREADY_REACTED');
+		});
+
+		test('1つのノートに付けられるリアクションは10個まで', async () => {
+			const bobPost = await post(bob, { text: 'hi' });
+			const emojis = ['😀', '😁', '😂', '🤣', '😃', '😄', '😅', '😆', '😉', '😊'];
+
+			for (const reaction of emojis) {
+				const res = await api('notes/reactions/create', {
+					noteId: bobPost.id,
+					reaction,
+				}, alice);
+				assert.strictEqual(res.status, 204);
+			}
+
+			const res = await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🚀',
+			}, alice);
+
+			assert.strictEqual(res.status, 400);
+			assert.ok(res.body);
+			assert.strictEqual(castAsError(res.body).error.code, 'TOO_MANY_REACTIONS');
+		});
+
+		test('指定したリアクションだけを取り消せる', async () => {
+			const bobPost = await post(bob, { text: 'hi' });
+
+			await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🥰',
+			}, alice);
+			await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🚀',
+			}, alice);
+
+			const res = await api('notes/reactions/delete', {
+				noteId: bobPost.id,
+				reaction: '🥰',
+			}, alice);
+
+			assert.strictEqual(res.status, 204);
+
+			const resNote = await api('notes/show', {
+				noteId: bobPost.id,
+			}, alice);
+
+			assert.strictEqual(resNote.status, 200);
 			assert.deepStrictEqual(resNote.body.reactions, { '🚀': 1 });
+			assert.deepStrictEqual(resNote.body.myReactions, ['🚀']);
+		});
+
+		test('リアクションを指定せずに取り消すと最も新しいもの1件だけが取り消される', async () => {
+			const bobPost = await post(bob, { text: 'hi' });
+
+			await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🥰',
+			}, alice);
+			await api('notes/reactions/create', {
+				noteId: bobPost.id,
+				reaction: '🚀',
+			}, alice);
+
+			const res = await api('notes/reactions/delete', {
+				noteId: bobPost.id,
+			}, alice);
+
+			assert.strictEqual(res.status, 204);
+
+			const resNote = await api('notes/show', {
+				noteId: bobPost.id,
+			}, alice);
+
+			assert.strictEqual(resNote.status, 200);
+			assert.deepStrictEqual(resNote.body.reactions, { '🥰': 1 });
+			assert.deepStrictEqual(resNote.body.myReactions, ['🥰']);
 		});
 
 		test('存在しない投稿にはリアクションできない', async () => {

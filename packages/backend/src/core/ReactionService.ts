@@ -29,7 +29,7 @@ import { FeaturedService } from '@/core/FeaturedService.js';
 import { trackPromise } from '@/misc/promise-tracker.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
-import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX } from '@/const.js';
+import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX, PER_NOTE_PER_USER_REACTION_MAX } from '@/const.js';
 
 const FALLBACK = '\u2764';
 
@@ -173,23 +173,21 @@ export class ReactionService {
 			reaction,
 		};
 
+		const myReactionsCount = await this.noteReactionsRepository.countBy({
+			noteId: note.id,
+			userId: user.id,
+		});
+
+		if (myReactionsCount >= PER_NOTE_PER_USER_REACTION_MAX) {
+			throw new IdentifiableError('1711e481-4051-4c37-b515-6fd19776b0f2', 'Too many reactions.');
+		}
+
 		try {
 			await this.noteReactionsRepository.insert(record);
 		} catch (e) {
 			if (isDuplicateKeyValueError(e)) {
-				const exists = await this.noteReactionsRepository.findOneByOrFail({
-					noteId: note.id,
-					userId: user.id,
-				});
-
-				if (exists.reaction !== reaction) {
-					// 別のリアクションがすでにされていたら置き換える
-					await this.delete(user, note);
-					await this.noteReactionsRepository.insert(record);
-				} else {
-					// 同じリアクションがすでにされていたらエラー
-					throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
-				}
+				// 同じリアクションがすでにされていたらエラー
+				throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
 			} else {
 				throw e;
 			}
@@ -287,18 +285,35 @@ export class ReactionService {
 		//#endregion
 	}
 
+	/**
+	 * @param reaction 取り消すリアクション。省略した場合はそのノートへの自分のリアクションのうち最も新しいもの1件を取り消す
+	 */
 	@bindThis
-	public async delete(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot']; }, note: MiNote) {
-		// if already unreacted
-		const exist = await this.noteReactionsRepository.findOneBy({
-			noteId: note.id,
-			userId: user.id,
+	public async delete(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot']; }, note: MiNote, reaction?: string | null) {
+		const myReactions = await this.noteReactionsRepository.find({
+			where: {
+				noteId: note.id,
+				userId: user.id,
+			},
+			order: { id: 'DESC' },
 		});
 
-		if (exist == null) {
+		const targets = reaction == null
+			? myReactions.slice(0, 1)
+			: myReactions.filter(r => this.convertLegacyReaction(r.reaction) === this.convertLegacyReaction(reaction));
+
+		// if already unreacted
+		if (targets.length === 0) {
 			throw new IdentifiableError('60527ec9-b4cb-4a88-a6bd-32d3ad26817d', 'not reacted');
 		}
 
+		for (const exist of targets) {
+			await this.deleteOne(user, note, exist);
+		}
+	}
+
+	@bindThis
+	private async deleteOne(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot']; }, note: MiNote, exist: MiNoteReaction) {
 		// Delete reaction
 		const result = await this.noteReactionsRepository.delete(exist.id);
 
@@ -337,6 +352,25 @@ export class ReactionService {
 			trackPromise(dm.execute());
 		}
 		//#endregion
+	}
+
+	/**
+	 * リモートから受け取ったリアクションを、`create()` で保存される形式に変換する（Undo の照合用）
+	 * NOTE: 絵文字の存在・権限・センシティブ判定によるフォールバックは考慮しない
+	 */
+	@bindThis
+	public toStoredRemoteReaction(user: { host: MiUser['host'] }, note: MiNote, reaction: string): string {
+		if (note.reactionAcceptance === 'likeOnly' || ((note.reactionAcceptance === 'likeOnlyForRemote' || note.reactionAcceptance === 'nonSensitiveOnlyForLocalLikeOnlyForRemote') && (user.host != null))) {
+			return '\u2764';
+		}
+
+		const custom = reaction.match(isCustomEmojiRegexp);
+		if (custom) {
+			const reacterHost = this.utilityService.toPunyNullable(user.host);
+			return reacterHost ? `:${custom[1]}@${reacterHost}:` : `:${custom[1]}:`;
+		}
+
+		return this.normalize(reaction);
 	}
 
 	/**

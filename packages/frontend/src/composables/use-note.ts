@@ -162,7 +162,7 @@ export function useNote(
 	const collapsed = ref(appearNote.cw == null && isLong);
 	const canRenote = ['public', 'home'].includes(appearNote.visibility) || (appearNote.visibility === 'followers' && appearNote.userId === $i?.id);
 	const showTicker = (prefer.s.instanceTicker === 'always') || (prefer.s.instanceTicker === 'remote' && appearNote.user.instance);
-	const renoteCollapsed = ref(prefer.s.collapseRenotes && isRenote && (($i && ($i.id === rawNote.userId || $i.id === appearNote.userId)) || ($appearNote.myReaction != null)));
+	const renoteCollapsed = ref(prefer.s.collapseRenotes && isRenote && (($i && ($i.id === rawNote.userId || $i.id === appearNote.userId)) || ($appearNote.myReactions.length > 0)));
 
 	const pleaseLoginContext: OpenOnRemoteOptions = {
 		type: 'lookup',
@@ -272,6 +272,10 @@ export function useNote(
 		} else {
 			blur();
 			reactionPicker.show(els.reactButton?.value ?? null, rawNote, async (reaction) => {
+				// すでに同じリアクションをしている場合は何もしない (比較のため use-note-capture と同じ正規化をする)
+				let normalizedReaction = reaction.replace(/^:(\w+):$/, ':$1@.:');
+				normalizedReaction = normalizedReaction.match('\u200d') ? normalizedReaction : normalizedReaction.replace(/\ufe0f/g, '');
+				if ($appearNote.myReactions.includes(normalizedReaction)) return;
 				if (prefer.s.confirmOnReact) {
 					const confirm = await os.confirm({
 						type: 'question',
@@ -315,20 +319,23 @@ export function useNote(
 	}
 
 	function undoReact(): void {
-		const oldReaction = $appearNote.myReaction;
-		if (!oldReaction) return;
+		const oldReactions = [...$appearNote.myReactions];
+		if (oldReactions.length === 0) return;
 		if (props.mock) return;
-		misskeyApi('notes/reactions/delete', { noteId: appearNote.id }).then(() => {
-			noteEvents.emit(`unreacted:${appearNote.id}`, { userId: $i!.id, reaction: oldReaction });
-		});
+		for (const oldReaction of oldReactions) {
+			misskeyApi('notes/reactions/delete', { noteId: appearNote.id, reaction: oldReaction }).then(() => {
+				noteEvents.emit(`unreacted:${appearNote.id}`, { userId: $i!.id, reaction: oldReaction });
+			});
+		}
 	}
 
 	function toggleReact(customMockCallback?: (reaction: string) => void) {
-		if ($appearNote.myReaction == null) {
+		// 複数リアクションできるので、いいねのみ受け付けるノート以外では常にリアクションを追加する
+		if (appearNote.reactionAcceptance !== 'likeOnly' || $appearNote.myReactions.length === 0) {
 			react(customMockCallback);
 		} else {
 			if (props.mock && customMockCallback) {
-				customMockCallback($appearNote.myReaction);
+				customMockCallback($appearNote.myReactions[0]);
 			} else {
 				undoReact();
 			}

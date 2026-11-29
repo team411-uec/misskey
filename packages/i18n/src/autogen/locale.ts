@@ -4729,10 +4729,6 @@ export interface Locale extends ILocale {
      */
     "cancelReactionConfirm": string;
     /**
-     * リアクションを変更しますか？
-     */
-    "changeReactionConfirm": string;
-    /**
      * あとで
      */
     "later": string;

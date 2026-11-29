@@ -208,6 +208,8 @@ export class ApInboxService {
 		} catch (err) {
 			if (err instanceof IdentifiableError && err.id === '51c42bb4-931a-456b-bff7-e5a8a70dd298') {
 				return 'skip: already reacted';
+			} else if (err instanceof IdentifiableError && err.id === '1711e481-4051-4c37-b515-6fd19776b0f2') {
+				return 'skip: too many reactions';
 			} else {
 				throw err;
 			}
@@ -772,7 +774,9 @@ export class ApInboxService {
 		const note = await this.apNoteService.fetchNote(targetUri);
 		if (!note) return `skip: target note not found ${targetUri}`;
 
-		await this.reactionService.delete(actor, note).catch(e => {
+		const reaction = activity._misskey_reaction ?? activity.content ?? activity.name;
+
+		await this.reactionService.delete(actor, note, reaction != null ? this.reactionService.toStoredRemoteReaction(actor, note, reaction) : null).catch(e => {
 			if (e.id === '60527ec9-b4cb-4a88-a6bd-32d3ad26817d') return;
 			throw e;
 		});
