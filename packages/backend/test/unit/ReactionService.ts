@@ -153,6 +153,7 @@ describe('ReactionService', () => {
 					}),
 				} as never,
 				{
+					countBy: vi.fn().mockResolvedValue(0),
 					insert: vi.fn(async (record: { reaction: string }) => {
 						inserted.push(record);
 					}),

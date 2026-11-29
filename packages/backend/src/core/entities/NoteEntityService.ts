@@ -246,45 +246,53 @@ export class NoteEntityService implements OnModuleInit {
 		return { ...note, poll, renote, reply };
 	}
 
+	/**
+	 * @returns 自分のリアクション一覧（新しい順）
+	 */
 	@bindThis
-	public async populateMyReaction(note: { id: MiNote['id']; reactions: MiNote['reactions']; reactionAndUserPairCache?: MiNote['reactionAndUserPairCache']; }, meId: MiUser['id'], _hint_?: {
-		myReactions: Map<MiNote['id'], string | null>;
-	}) {
+	public async populateMyReactions(note: { id: MiNote['id']; reactions: MiNote['reactions']; reactionAndUserPairCache?: MiNote['reactionAndUserPairCache']; }, meId: MiUser['id'], _hint_?: {
+		myReactions: Map<MiNote['id'], string[]>;
+	}): Promise<string[]> {
 		if (_hint_?.myReactions) {
-			const reaction = _hint_.myReactions.get(note.id);
-			if (reaction) {
-				return this.reactionService.convertLegacyReaction(reaction);
-			} else {
-				return undefined;
-			}
+			const reactions = _hint_.myReactions.get(note.id) ?? [];
+			return reactions.map(reaction => this.reactionService.convertLegacyReaction(reaction));
 		}
 
 		const reactionsCount = Object.values(note.reactions).reduce((a, b) => a + b, 0);
-		if (reactionsCount === 0) return undefined;
+		if (reactionsCount === 0) return [];
 		if (note.reactionAndUserPairCache && reactionsCount <= note.reactionAndUserPairCache.length) {
-			const pair = note.reactionAndUserPairCache.find(p => p.startsWith(meId));
-			if (pair) {
-				return this.reactionService.convertLegacyReaction(pair.split('/')[1]);
-			} else {
-				return undefined;
-			}
+			// reactionAndUserPairCache は古い順に並んでいる
+			return note.reactionAndUserPairCache
+				.filter(p => p.startsWith(meId))
+				.map(p => this.reactionService.convertLegacyReaction(p.split('/')[1]))
+				.reverse();
 		}
 
 		// パフォーマンスのためノートが作成されてから2秒以上経っていない場合はリアクションを取得しない
 		if (this.idService.parse(note.id).date.getTime() + 2000 > Date.now()) {
-			return undefined;
+			return [];
 		}
 
-		const reaction = await this.noteReactionsRepository.findOneBy({
-			userId: meId,
-			noteId: note.id,
+		const reactions = await this.noteReactionsRepository.find({
+			where: {
+				userId: meId,
+				noteId: note.id,
+			},
+			order: { id: 'DESC' },
 		});
 
-		if (reaction) {
-			return this.reactionService.convertLegacyReaction(reaction.reaction);
-		}
+		return reactions.map(reaction => this.reactionService.convertLegacyReaction(reaction.reaction));
+	}
 
-		return undefined;
+	/**
+	 * @returns 自分のリアクション一覧（新しい順）
+	 */
+	@bindThis
+	private getMyReactionsFromPairs(pairsInBuffer: ([MiUser['id'], string])[] | undefined, pairsInCache: MiNote['reactionAndUserPairCache'], meId: MiUser['id']): string[] {
+		// バッファ・reactionAndUserPairCache はどちらも古い順に並んでいる
+		const inBuffer = (pairsInBuffer ?? []).filter(p => p[0] === meId).map(p => p[1]);
+		if (inBuffer.length > 0) return inBuffer.reverse();
+		return pairsInCache.filter(p => p.startsWith(meId)).map(p => p.split('/')[1]).reverse();
 	}
 
 	@bindThis
@@ -293,13 +301,14 @@ export class NoteEntityService implements OnModuleInit {
 		if (!isRenotePacked(note) || isQuotePacked(note)) return note;
 		if (note.renote == null || Object.keys(note.renote.reactions).length === 0) return note;
 
-		const myReaction = await this.populateMyReaction(note.renote, meId);
+		const myReactions = await this.populateMyReactions(note.renote, meId);
 
 		return {
 			...note,
 			renote: {
 				...note.renote,
-				myReaction,
+				myReaction: myReactions[0],
+				myReactions,
 			},
 		};
 	}
@@ -383,7 +392,7 @@ export class NoteEntityService implements OnModuleInit {
 			withReactionAndUserPairCache?: boolean;
 			_hint_?: {
 				bufferedReactions: Map<MiNote['id'], { deltas: Record<string, number>; pairs: ([MiUser['id'], string])[] }> | null;
-				myReactions: Map<MiNote['id'], string | null>;
+				myReactions: Map<MiNote['id'], string[]>;
 				packedFiles: Map<MiNote['fileIds'][number], Packed<'DriveFile'> | null>;
 				packedUsers: Map<MiUser['id'], Packed<'UserLite'>>
 			};
@@ -425,6 +434,12 @@ export class NoteEntityService implements OnModuleInit {
 			.map(x => this.reactionService.decodeReaction(x).reaction.replaceAll(':', ''));
 		const packedFiles = options?._hint_?.packedFiles;
 		const packedUsers = options?._hint_?.packedUsers;
+
+		const myReactions = (opts.detail && meId && Object.keys(reactions).length > 0) ? this.populateMyReactions({
+			id: note.id,
+			reactions: reactions,
+			reactionAndUserPairCache: reactionAndUserPairCache,
+		}, meId, options?._hint_) : null;
 
 		const packed: Packed<'Note'> = await awaitAll({
 			id: note.id,
@@ -484,12 +499,9 @@ export class NoteEntityService implements OnModuleInit {
 
 				poll: note.hasPoll ? this.populatePoll(note, meId) : undefined,
 
-				...(meId && Object.keys(reactions).length > 0 ? {
-					myReaction: this.populateMyReaction({
-						id: note.id,
-						reactions: reactions,
-						reactionAndUserPairCache: reactionAndUserPairCache,
-					}, meId, options?._hint_),
+				...(myReactions ? {
+					myReaction: myReactions.then(reactions => reactions[0]),
+					myReactions,
 				} : {}),
 			} : {}),
 		});
@@ -517,7 +529,7 @@ export class NoteEntityService implements OnModuleInit {
 		const bufferedReactions = this.meta.enableReactionsBuffering ? await this.reactionsBufferingService.getMany([...getAppearNoteIds(notes)]) : null;
 
 		const meId = me ? me.id : null;
-		const myReactionsMap = new Map<MiNote['id'], string | null>();
+		const myReactionsMap = new Map<MiNote['id'], string[]>();
 		if (meId) {
 			const idsNeedFetchMyReaction = new Set<MiNote['id']>();
 
@@ -528,15 +540,9 @@ export class NoteEntityService implements OnModuleInit {
 				if (isPureRenote(note)) {
 					const reactionsCount = Object.values(this.reactionsBufferingService.mergeReactions(note.renote.reactions, bufferedReactions?.get(note.renote.id)?.deltas ?? {})).reduce((a, b) => a + b, 0);
 					if (reactionsCount === 0) {
-						myReactionsMap.set(note.renote.id, null);
+						myReactionsMap.set(note.renote.id, []);
 					} else if (reactionsCount <= note.renote.reactionAndUserPairCache.length + (bufferedReactions?.get(note.renote.id)?.pairs.length ?? 0)) {
-						const pairInBuffer = bufferedReactions?.get(note.renote.id)?.pairs.find(p => p[0] === meId);
-						if (pairInBuffer) {
-							myReactionsMap.set(note.renote.id, pairInBuffer[1]);
-						} else {
-							const pair = note.renote.reactionAndUserPairCache.find(p => p.startsWith(meId));
-							myReactionsMap.set(note.renote.id, pair ? pair.split('/')[1] : null);
-						}
+						myReactionsMap.set(note.renote.id, this.getMyReactionsFromPairs(bufferedReactions?.get(note.renote.id)?.pairs, note.renote.reactionAndUserPairCache, meId));
 					} else {
 						idsNeedFetchMyReaction.add(note.renote.id);
 					}
@@ -544,31 +550,28 @@ export class NoteEntityService implements OnModuleInit {
 					if (note.id < oldId) {
 						const reactionsCount = Object.values(this.reactionsBufferingService.mergeReactions(note.reactions, bufferedReactions?.get(note.id)?.deltas ?? {})).reduce((a, b) => a + b, 0);
 						if (reactionsCount === 0) {
-							myReactionsMap.set(note.id, null);
+							myReactionsMap.set(note.id, []);
 						} else if (reactionsCount <= note.reactionAndUserPairCache.length + (bufferedReactions?.get(note.id)?.pairs.length ?? 0)) {
-							const pairInBuffer = bufferedReactions?.get(note.id)?.pairs.find(p => p[0] === meId);
-							if (pairInBuffer) {
-								myReactionsMap.set(note.id, pairInBuffer[1]);
-							} else {
-								const pair = note.reactionAndUserPairCache.find(p => p.startsWith(meId));
-								myReactionsMap.set(note.id, pair ? pair.split('/')[1] : null);
-							}
+							myReactionsMap.set(note.id, this.getMyReactionsFromPairs(bufferedReactions?.get(note.id)?.pairs, note.reactionAndUserPairCache, meId));
 						} else {
 							idsNeedFetchMyReaction.add(note.id);
 						}
 					} else {
-						myReactionsMap.set(note.id, null);
+						myReactionsMap.set(note.id, []);
 					}
 				}
 			}
 
-			const myReactions = idsNeedFetchMyReaction.size > 0 ? await this.noteReactionsRepository.findBy({
-				userId: meId,
-				noteId: In(Array.from(idsNeedFetchMyReaction)),
+			const myReactions = idsNeedFetchMyReaction.size > 0 ? await this.noteReactionsRepository.find({
+				where: {
+					userId: meId,
+					noteId: In(Array.from(idsNeedFetchMyReaction)),
+				},
+				order: { id: 'DESC' },
 			}) : [];
 
 			for (const id of idsNeedFetchMyReaction) {
-				myReactionsMap.set(id, myReactions.find(reaction => reaction.noteId === id)?.reaction ?? null);
+				myReactionsMap.set(id, myReactions.filter(reaction => reaction.noteId === id).map(reaction => reaction.reaction));
 			}
 		}
 
